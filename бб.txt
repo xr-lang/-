@@ -1,0 +1,329 @@
+-- Steal a Brainrot Utility Hub (Client LocalScript / Executor)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+local CONFIG = {
+	FlySpeed = 65,
+	WalkSpeed = 32,
+	DodgeRadius = 14,
+	BaseCFrame = nil, -- Автозаполнение при спавне, можно задать вручную CFrame.new(x, y, z)
+}
+
+local State = {
+	InfiniteJump = false,
+	AutoBase = false,
+	Fly = false,
+	NoClip = false,
+	Speed = false,
+	AntiKnockback = false,
+	AutoInteract = false,
+	PvPAssist = false,
+	MenuOpen = true,
+}
+
+local function getCharacter()
+	return player.Character
+end
+
+local function getHRP()
+	local char = getCharacter()
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function getHumanoid()
+	local char = getCharacter()
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+-- Запоминаем точку базы / старта
+local function captureBasePosition()
+	local hrp = getHRP()
+	if hrp and not CONFIG.BaseCFrame then
+		CONFIG.BaseCFrame = hrp.CFrame
+	end
+	-- Попытка найти объект базы на карте
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			local n = string.lower(obj.Name)
+			if string.find(n, "base") or string.find(n, "home") or string.find(n, "spawn") then
+				if string.find(n, tostring(player.UserId)) or string.find(n, string.lower(player.Name)) then
+					CONFIG.BaseCFrame = obj.CFrame + Vector3.new(0, 4, 0)
+					break
+				end
+			end
+		end
+	end
+end
+
+player.CharacterAdded:Connect(function(char)
+	task.wait(0.6)
+	captureBasePosition()
+end)
+captureBasePosition()
+
+-- 1. Infinite Jump
+UserInputService.JumpRequest:Connect(function()
+	if not State.InfiniteJump then return end
+	local hum = getHumanoid()
+	if hum then
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end)
+
+-- 3. Fly (BodyVelocity / LinearVelocity fallback)
+local flyBV
+local function setFly(enabled)
+	State.Fly = enabled
+	local hrp = getHRP()
+	local hum = getHumanoid()
+	if enabled then
+		if hum then hum.PlatformStand = true end
+		if hrp and not flyBV then
+			flyBV = Instance.new("BodyVelocity")
+			flyBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+			flyBV.Velocity = Vector3.zero
+			flyBV.Parent = hrp
+		end
+	else
+		if flyBV then
+			flyBV:Destroy()
+			flyBV = nil
+		end
+		if hum then hum.PlatformStand = false end
+	end
+end
+
+-- Поиск ближайшего угрожающего игрока для уклонения
+local function getNearestThreat(hrp)
+	local closest, dist = nil, CONFIG.DodgeRadius
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and plr.Character then
+			local tHRP = plr.Character:FindFirstChild("HumanoidRootPart")
+			local tHum = plr.Character:FindFirstChildOfClass("Humanoid")
+			if tHRP and tHum and tHum.Health > 0 then
+				local d = (tHRP.Position - hrp.Position).Magnitude
+				if d < dist then
+					dist = d
+					closest = tHRP
+				end
+			end
+		end
+	end
+	return closest, dist
+end
+
+-- 8. Поиск цели для PvP
+local function getPvPTarget(hrp)
+	local best, bestDist = nil, 90
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and plr.Character then
+			local tHRP = plr.Character:FindFirstChild("HumanoidRootPart")
+			local tHum = plr.Character:FindFirstChildOfClass("Humanoid")
+			if tHRP and tHum and tHum.Health > 0 then
+				local d = (tHRP.Position - hrp.Position).Magnitude
+				if d < bestDist then
+					bestDist = d
+					best = tHRP
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- UI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "BrainrotHubGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = player:WaitForChild("PlayerGui")
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.fromOffset(126, 36)
+toggleBtn.Position = UDim2.fromOffset(18, 18)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
+toggleBtn.TextColor3 = Color3.fromRGB(245, 245, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.Text = "MENU: OPEN"
+toggleBtn.Parent = screenGui
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 10)
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.fromOffset(290, 390)
+mainFrame.Position = UDim2.fromOffset(18, 62)
+mainFrame.BackgroundColor3 = Color3.fromRGB(16, 17, 24)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 14)
+
+local stroke = Instance.new("UIStroke", mainFrame)
+stroke.Color = Color3.fromRGB(95, 110, 255)
+stroke.Thickness = 1.2
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -20, 0, 38)
+title.Position = UDim2.fromOffset(10, 6)
+title.BackgroundTransparency = 1
+title.Text = "BRAINROT // PRO HUB"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.Font = Enum.Font.GothamBlack
+title.TextSize = 16
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = mainFrame
+
+local listFrame = Instance.new("ScrollingFrame")
+listFrame.Size = UDim2.new(1, -16, 1, -56)
+listFrame.Position = UDim2.fromOffset(8, 48)
+listFrame.BackgroundTransparency = 1
+listFrame.ScrollBarThickness = 4
+listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+listFrame.Parent = mainFrame
+
+local layout = Instance.new("UIListLayout", listFrame)
+layout.Padding = UDim.new(0, 7)
+layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	listFrame.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 8)
+end)
+
+local function createToggle(labelText, stateKey, onToggle)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -6, 0, 38)
+	btn.BackgroundColor3 = Color3.fromRGB(28, 30, 42)
+	btn.TextColor3 = Color3.fromRGB(235, 238, 250)
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 13
+	btn.Text = labelText .. "  [OFF]"
+	btn.Parent = listFrame
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 9)
+
+	btn.MouseButton1Click:Connect(function()
+		local nextVal = not State[stateKey]
+		State[stateKey] = nextVal
+		btn.Text = labelText .. (nextVal and "  [ON]" or "  [OFF]")
+		TweenService:Create(btn, TweenInfo.new(0.15), {
+			BackgroundColor3 = nextVal and Color3.fromRGB(67, 88, 235) or Color3.fromRGB(28, 30, 42)
+		}):Play()
+		if onToggle then onToggle(nextVal) end
+	end)
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	State.MenuOpen = not State.MenuOpen
+	mainFrame.Visible = State.MenuOpen
+	toggleBtn.Text = State.MenuOpen and "MENU: OPEN" or "MENU: CLOSED"
+end)
+
+UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		State.MenuOpen = not State.MenuOpen
+		mainFrame.Visible = State.MenuOpen
+		toggleBtn.Text = State.MenuOpen and "MENU: OPEN" or "MENU: CLOSED"
+	end
+end)
+
+createToggle("1. Infinite Jump", "InfiniteJump")
+createToggle("2. Smart Base Return + Dodge", "AutoBase")
+createToggle("3. Fly", "Fly", setFly)
+createToggle("4. NoClip", "NoClip")
+createToggle("5. Speed Boost", "Speed")
+createToggle("6. Anti-Knockback", "AntiKnockback")
+createToggle("7. Auto-Steal / Interact", "AutoInteract")
+createToggle("8. PvP Aim Assist", "PvPAssist")
+
+-- Основной цикл
+local dodgePhase = 1
+RunService.RenderStepped:Connect(function(dt)
+	local char = getCharacter()
+	local hrp = getHRP()
+	local hum = getHumanoid()
+	if not char or not hrp or not hum then return end
+
+	-- 4. NoClip
+	if State.NoClip then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+			end
+		end
+	end
+
+	-- 5. Speed
+	if State.Speed and not State.Fly then
+		hum.WalkSpeed = CONFIG.WalkSpeed
+	end
+
+	-- 6. Anti-Knockback
+	if State.AntiKnockback then
+		hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+		hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+		if hrp.AssemblyLinearVelocity.Magnitude > 110 then
+			hrp.AssemblyLinearVelocity = hrp.AssemblyLinearVelocity.Unit * 24
+		end
+	end
+
+	-- 3. Fly movement
+	if State.Fly and flyBV then
+		local moveDir = Vector3.zero
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir += camera.CFrame.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir -= camera.CFrame.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir += camera.CFrame.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir -= camera.CFrame.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir += Vector3.yAxis end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then moveDir -= Vector3.yAxis end
+		flyBV.Velocity = moveDir.Magnitude > 0 and moveDir.Unit * CONFIG.FlySpeed or Vector3.zero
+	end
+
+	-- 2. Smart Auto-Return to Base + уклонение
+	if State.AutoBase and CONFIG.BaseCFrame and not State.Fly then
+		local targetPos = CONFIG.BaseCFrame.Position
+		local toBase = targetPos - hrp.Position
+		if toBase.Magnitude > 5 then
+			local dir = Vector3.new(toBase.X, 0, toBase.Z).Unit
+			local threat, dist = getNearestThreat(hrp)
+			if threat then
+				-- Боковой стрейф от атакующего + прыжок для сбития тайминга
+				local away = (hrp.Position - threat.Position)
+				local side = Vector3.new(-away.Z, 0, away.X).Unit * dodgePhase
+				if math.random() < 0.05 then dodgePhase = -dodgePhase end
+				dir = (dir * 0.55 + side * 0.85).Unit
+				if dist < 9 and hum.FloorMaterial ~= Enum.Material.Air then
+					hum:ChangeState(Enum.HumanoidStateType.Jumping)
+				end
+			end
+			hum:MoveTo(hrp.Position + dir * 8)
+		else
+			State.AutoBase = false
+		end
+	end
+
+	-- 7. Auto-Interact / Steal
+	if State.AutoInteract then
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("ProximityPrompt") and obj.Enabled then
+				local parent = obj.Parent
+				local pos = parent and (parent:IsA("BasePart") and parent.Position or (parent:IsA("Model") and parent:GetPivot().Position))
+				if pos and (pos - hrp.Position).Magnitude <= obj.MaxActivationDistance + 3 then
+					fireproximityprompt(obj)
+				end
+			end
+		end
+	end
+
+	-- 8. PvP Aim Assist
+	if State.PvPAssist then
+		local target = getPvPTarget(hrp)
+		if target then
+			local desired = CFrame.lookAt(camera.CFrame.Position, target.Position + Vector3.new(0, 1.2, 0))
+			camera.CFrame = camera.CFrame:Lerp(desired, math.clamp(dt * 10, 0, 1))
+		end
+	end
+end)
